@@ -12,8 +12,8 @@
     package project, and is the site the PlaywrightTests.v17 suite launches. See docs/BUILDING.md.
   -->
   <ItemGroup>
-    <PackageReference Include="Umbraco.Cms" Version="17.6.2" />
-    <PackageReference Include="Umbraco.Cms.DevelopmentMode.Backoffice" Version="17.6.2" />
+    <PackageReference Include="Umbraco.Cms" Version="17.8.2" />
+    <PackageReference Include="Umbraco.Cms.DevelopmentMode.Backoffice" Version="17.8.2" />
     <!-- Test support only: a custom JWT scheme that has nothing to do with the backoffice -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.12" />
   </ItemGroup>

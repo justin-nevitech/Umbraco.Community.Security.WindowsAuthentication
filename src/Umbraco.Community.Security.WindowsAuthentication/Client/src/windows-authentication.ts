@@ -33,6 +33,11 @@ export interface WindowsAuthenticationState {
 	rewrites: { fetch: number; xhr: number };
 	/** 401 responses the server sent as 403 to keep IIS from adding its Windows challenge, restored for the caller. */
 	unauthorizedRestored: number;
+	/**
+	 * 401 responses to rewritten requests that came back as a plain 401: the server did not restore the bearer token, so IIS
+	 * added its Windows challenge.
+	 */
+	unauthorizedNotHidden: number;
 	/** Management API requests that started before the client script was installed. */
 	preInstallRequests: string[];
 }
@@ -77,6 +82,23 @@ function isHiddenUnauthorized(status: number, marker: string | null): boolean {
 	return status === 403 && marker === '401';
 }
 
+// A rewritten request only comes back as a plain 401 when the server did not restore its bearer token: a restored request's
+// 401 is always sent as a marked 403. IIS adds its Windows challenge to a plain 401, which is when the browser prompts.
+function reportUnauthorizedNotHidden(status: number, url: string, state: WindowsAuthenticationState) {
+	if (status !== 401) return;
+
+	state.unauthorizedNotHidden++;
+	// response.url and responseURL are absolute, so this never throws.
+	const path = new URL(url, document.baseURI).pathname;
+
+	console.warn(
+		`[WindowsAuthentication] ${path} returned 401. It was sent with ${BACKOFFICE_HEADER}, but the server did not restore the bearer token, ` +
+			'so IIS adds its Windows challenge and the browser may prompt for credentials. Check the site log for ' +
+			'Umbraco.Community.Security.WindowsAuthentication warnings, and anything between the browser and the server (a proxy, WAF or ' +
+			'gateway) that may remove the header.',
+	);
+}
+
 function restoreUnauthorized(response: Response, state: WindowsAuthenticationState): Response {
 	if (!isHiddenUnauthorized(response.status, response.headers.get(STATUS_HEADER))) {
 		return response;
@@ -115,7 +137,10 @@ function patchFetch(state: WindowsAuthenticationState) {
 		headers.delete('Authorization');
 		state.rewrites.fetch++;
 
-		return originalFetch(input, { ...init, headers }).then((response) => restoreUnauthorized(response, state));
+		return originalFetch(input, { ...init, headers }).then((response) => {
+			reportUnauthorizedNotHidden(response.status, response.url, state);
+			return restoreUnauthorized(response, state);
+		});
 	};
 }
 
@@ -123,6 +148,7 @@ function patchXhr(state: WindowsAuthenticationState) {
 	const backofficeRequests = new WeakSet<XMLHttpRequest>();
 	const rewrittenRequests = new WeakSet<XMLHttpRequest>();
 	const restoredRequests = new WeakSet<XMLHttpRequest>();
+	const watchedRequests = new WeakSet<XMLHttpRequest>();
 	const proto = XMLHttpRequest.prototype;
 	const originalOpen = proto.open as (this: XMLHttpRequest, ...args: unknown[]) => void;
 	const originalSetRequestHeader = proto.setRequestHeader;
@@ -145,10 +171,22 @@ function patchXhr(state: WindowsAuthenticationState) {
 		return originalOpen.call(this, method, url, ...rest);
 	} as XMLHttpRequest['open'];
 
+	// One listener per XMLHttpRequest, however often it is reopened; it only reports while the current request is a rewritten one.
+	function onLoadEnd(this: XMLHttpRequest) {
+		if (rewrittenRequests.has(this)) {
+			reportUnauthorizedNotHidden(statusGetter.call(this), this.responseURL, state);
+		}
+	}
+
 	proto.setRequestHeader = function (this: XMLHttpRequest, name: string, value: string) {
 		if (backofficeRequests.has(this) && name.toLowerCase() === 'authorization' && isBearer(value)) {
 			state.rewrites.xhr++;
 			rewrittenRequests.add(this);
+			if (!watchedRequests.has(this)) {
+				watchedRequests.add(this);
+				this.addEventListener('loadend', onLoadEnd);
+			}
+
 			return originalSetRequestHeader.call(this, BACKOFFICE_HEADER, value);
 		}
 
@@ -212,6 +250,7 @@ if (!window.__umbWindowsAuthentication) {
 		installedAt: performance.now(),
 		rewrites: { fetch: 0, xhr: 0 },
 		unauthorizedRestored: 0,
+		unauthorizedNotHidden: 0,
 		preInstallRequests: [],
 	};
 
@@ -220,5 +259,5 @@ if (!window.__umbWindowsAuthentication) {
 	watchPreInstallRequests(state);
 
 	window.__umbWindowsAuthentication = state;
-	console.debug(`[WindowsAuthentication] installed after ${Math.round(state.installedAt)} ms`);
+	console.info(`[WindowsAuthentication] installed after ${Math.round(state.installedAt)} ms`);
 }

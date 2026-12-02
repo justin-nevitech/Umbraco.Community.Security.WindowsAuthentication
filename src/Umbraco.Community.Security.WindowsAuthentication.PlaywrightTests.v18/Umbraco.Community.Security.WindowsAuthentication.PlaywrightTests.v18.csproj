@@ -14,6 +14,7 @@
     <DefineConstants>$(DefineConstants);UMBRACO_18</DefineConstants>
     <TestSiteName>Umbraco.Community.Security.WindowsAuthentication.TestSite.v18</TestSiteName>
     <IisExpressHttpsPort>44392</IisExpressHttpsPort>
+    <IisExpressOutOfProcessHttpsPort>44394</IisExpressOutOfProcessHttpsPort>
   </PropertyGroup>
 
 </Project>

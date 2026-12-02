@@ -14,6 +14,9 @@ internal static class TestSitePaths
     /// </summary>
     public static int IisExpressHttpsPort { get; } = int.Parse(GetAssemblyMetadata("IisExpressHttpsPort"), CultureInfo.InvariantCulture);
 
+    /// <summary>As <see cref="IisExpressHttpsPort"/>, for the out-of-process host, which runs alongside the in-process one.</summary>
+    public static int IisExpressOutOfProcessHttpsPort { get; } = int.Parse(GetAssemblyMetadata("IisExpressOutOfProcessHttpsPort"), CultureInfo.InvariantCulture);
+
     /// <summary>The folder holding the solution file (<c>src</c>).</summary>
     public static string SourceDirectory { get; } = FindSourceDirectory();
 

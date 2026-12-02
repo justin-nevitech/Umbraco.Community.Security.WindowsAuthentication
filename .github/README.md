@@ -18,7 +18,7 @@ The package builds from a single codebase against both Umbraco 17 and 18. Packag
 | 18.x    | `18.x`          | ✅ Supported |
 | 19.x    | not needed      | Umbraco 19 drops the bearer header and relies on cookies, so the problem this package solves goes away |
 
-There is no version-specific code in the package. Each major is compiled against its lowest supported Umbraco release (17.5.0 and 18.0.0) and tested end to end on the latest one (17.6.2 and 18.1.1). See [docs/BUILDING.md](../docs/BUILDING.md) for the technical details.
+There is no version-specific code in the package. Each major is compiled against its lowest supported Umbraco release (17.5.0 and 18.0.0) and tested end to end on the latest one (17.8.2 and 18.3.2). See [docs/BUILDING.md](../docs/BUILDING.md) for the technical details.
 
 > **Pin the major when installing.** Both majors publish under the same package ID, and NuGet resolves the *latest* version rather than the one matching your Umbraco major, so a bare `dotnet add package` on an Umbraco 17 site will pull the `18.x` package and fail with a `NU1107` version conflict. Specify the major you need (see [Installation](#installation)).
 
@@ -31,7 +31,7 @@ There is no version-specific code in the package. Each major is compiled against
 - Only requests to Umbraco's own paths under `/umbraco` are affected: front-end pages, members, public access, the Delivery API and custom JWT, API key or Basic authentication are untouched
 - Harmless on a site without Windows Authentication, such as Kestrel in local development
 - Nothing to configure in Umbraco: install the package, then configure IIS
-- Tested end to end on Umbraco 17 and 18, under IIS Express with Windows Authentication and under Kestrel
+- Tested end to end on Umbraco 17 and 18, under IIS Express with Windows Authentication (in-process and out-of-process) and under Kestrel
 
 ## Installation
 
@@ -84,6 +84,8 @@ or unlock them and set them in the site's `web.config`:
 </configuration>
 ```
 
+**Hosting model.** In-process and out-of-process hosting both work. Out-of-process, the application only sees the Windows identity when the ASP.NET Core Module forwards it, so leave `forwardWindowsAuthToken` on in the `aspNetCore` element of `web.config` and `IISOptions.AutomaticAuthentication` on. Both are on by default. With either turned off, the package can't tell that IIS has authenticated a request, so some backoffice requests are refused and a failed sign-in brings up a Windows credentials prompt.
+
 **Browsers.** Browsers only sign in with the user's Windows account automatically on sites they trust. On any other site they show a credentials prompt, whether or not the package is installed.
 
 - **Edge and Chrome:** add the site to the Local Intranet zone, or set the `AuthServerAllowlist` policy.
@@ -108,7 +110,13 @@ or unlock them and set them in the site's `web.config`:
 
 **Backoffice on another origin.** If `server-url` points the backoffice at a different origin, that server's CORS policy must allow the `X-Umb-Authorization` request header and expose `X-Umb-Authorization-Status`.
 
-**Logging.** Set the `Umbraco.Community.Security.WindowsAuthentication` log level to `Debug` to log the decision for every request that carries the backoffice header, and for every sign-in whose failure would be hidden from IIS:
+**Logging.** The package logs under `Umbraco.Community.Security.WindowsAuthentication`, with nothing to configure:
+
+- When the site starts, an information entry, `Windows Authentication relay for the backoffice is active`, with the hosting model the package detected (`IIS in-process`, `IIS out-of-process`, `Kestrel` or `HTTP.sys`), the authentication methods IIS reports, and whether IIS puts the Windows identity on the request
+- A warning for each backoffice request it couldn't relay (`InvalidBackOfficeHeader` or `AuthorizationHeaderInUse`), with the reason
+- Behind IIS, a warning for each backoffice 401 that leaves for the browser without being hidden, because IIS adds its Windows challenge to it. A tool that calls the Management API directly with a bearer token, rather than through the backoffice, logs this warning too
+
+Set the log level to `Debug` to also log the decision for every request that carries the backoffice header, every Management API request without it, and every sign-in whose failure would be hidden from IIS:
 
 ```json
 {
@@ -121,6 +129,8 @@ or unlock them and set them in the site's `web.config`:
   }
 }
 ```
+
+The entries describe each request without anything you'd mind sharing: the `Authorization` schemes, the shape of the backoffice header, each identity's type and authentication type, `AUTH_TYPE`, and the names of any proxy headers and Umbraco cookies. Tokens, credentials, cookie values, header values, user names and IP addresses are never logged.
 
 ## What changes on the wire
 
@@ -209,7 +219,7 @@ The wait in step 3 is missing from **Umbraco 17.4.0 to 17.4.2**, so on those ver
 - **Workers and iframes.** A Web Worker, Service Worker or iframe with its own `window` that calls the API with a bearer header uses its own `fetch`, which is not patched. Core does not do this; a package could.
 - **Captured `fetch` references.** Code that stored a reference to `fetch` before the client script ran bypasses it. Only another public `appEntryPoint` can load that early.
 - **Another application under `/umbraco`.** A separate IIS application or reverse-proxied service mounted below `/umbraco` would receive the relayed header, and nothing on it moves the header back.
-- **Not yet tested:** full IIS (tested on IIS Express, in-process), Kerberos (tested with NTLM on localhost), Chrome, reverse proxies and load balancers, and a backoffice on a separate origin. The Playwright tests run in Edge. Firefox has been checked with a single automated run on Umbraco 17 under IIS Express, with the site trusted: sign-in, the main sections and SignalR all worked with no prompts.
+- **Not yet tested:** full IIS (tested on IIS Express, in-process and out-of-process), Kerberos (tested with NTLM on localhost), Chrome, reverse proxies and load balancers, and a backoffice on a separate origin. The Playwright tests run in Edge. Firefox has been checked with a single automated run on Umbraco 17 under IIS Express, with the site trusted: sign-in, the main sections and SignalR all worked with no prompts.
 
 ## Alternative: two IIS zones, without the package
 
@@ -272,9 +282,11 @@ Browser (Backoffice)                    IIS                          Umbraco (AS
 - Umbraco also answers with 401 when the user is locked out, so the right password is refused too. After `MaxFailedAccessAttemptsBeforeLockout` failed attempts (5 by default) a backoffice user stays locked out for `UserDefaultLockoutTimeInMinutes` (30 days by default) unless another administrator unlocks them in **Users**
 
 **The backoffice doesn't load, or its requests fail with 401**
-- Check the browser console for `[WindowsAuthentication] installed after … ms`. If it's missing, the client script didn't load: check that `/App_Plugins/WindowsAuthentication/` is served and that the package appears in the `manifest/public` response
+- Check the browser console for `[WindowsAuthentication] installed after … ms`. It's an info message, so make sure the console shows Info. If it's missing, the client script didn't load: check that `/App_Plugins/WindowsAuthentication/` is served and that the package appears in the `manifest/public` response
 - A `[WindowsAuthentication] … started before the client script was installed` warning means a backoffice request raced the script. The package relies on the boot order above, so check the site runs a [supported Umbraco version](#compatibility)
-- Enable `Debug` logging (see [Configuration](#configuration)). `InvalidBackOfficeHeader`, `AuthorizationHeaderInUse` or `OutsideBackOfficePath` means the request was deliberately left alone
+- A `[WindowsAuthentication] … returned 401. It was sent with X-Umb-Authorization, but the server did not restore the bearer token` warning means the server didn't move the header back. The site log has a warning from the package with the reason
+- Check the site log (see **Logging** under [Configuration](#configuration)). The startup entry shows the hosting model the package detected, and its warnings say why a request wasn't relayed. Enable `Debug` to see every decision. `InvalidBackOfficeHeader`, `AuthorizationHeaderInUse` or `OutsideBackOfficePath` means the request was deliberately left alone, and `NoBackOfficeHeader` on a backoffice API call means the header never arrived
+- Out-of-process, check the startup entry says `hosting=IIS out-of-process` and `automaticAuthentication=on`, and that `forwardWindowsAuthToken` isn't turned off (see **Hosting model** under [Configuration](#configuration))
 - Check that any reverse proxy, WAF or load balancer forwards the `X-Umb-Authorization` header
 
 **Monitoring shows 403s or 400s from the backoffice**

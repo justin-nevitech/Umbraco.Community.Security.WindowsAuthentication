@@ -1,10 +1,22 @@
 ﻿@inherits Umbraco.Cms.Web.Common.Views.UmbracoViewPage
 @using Umbraco.Cms.Core.Security
 @using Umbraco.Extensions
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authentication
 @inject IMemberManager MemberManager
+@inject IAuthenticationSchemeProvider AuthenticationSchemes
 @{
     Layout = null;
     var member = await MemberManager.GetCurrentMemberAsync();
+
+    const string windowsScheme = "Windows";
+    var identities = Context.User.Identities.Select(identity => (Source: "HttpContext.User", Identity: identity)).ToList();
+    if (await AuthenticationSchemes.GetSchemeAsync(windowsScheme) is not null)
+    {
+        AuthenticateResult windows = await Context.AuthenticateAsync(windowsScheme);
+        identities.AddRange((windows.Principal?.Identities ?? Enumerable.Empty<ClaimsIdentity>())
+            .Select(identity => (Source: $"AuthenticateAsync(\"{windowsScheme}\")", Identity: identity)));
+    }
 }
 <!doctype html>
 <html lang="en">
@@ -16,5 +28,44 @@
     <h1 id="page-name">@Model.Name</h1>
     <p id="body-text">@Model.Value("bodyText")</p>
     <p id="member">@(member?.UserName ?? "anonymous")</p>
+
+    @* For information when testing by hand: every identity front-end code can see. A signed-in member replaces HttpContext.User,
+       because Umbraco makes the member scheme the default, so the Windows identity IIS put there is then only available by
+       authenticating the Windows scheme (IIS in-process and out-of-process both register it under that name). *@
+    <section id="identities">
+        <h2>User identities</h2>
+        @if (identities.Count == 0)
+        {
+            <p>None</p>
+        }
+        <ol>
+            @foreach (var (source, identity) in identities)
+            {
+                <li>
+                    <dl>
+                        <dt>Source</dt>
+                        <dd>@source</dd>
+                        <dt>Type</dt>
+                        <dd>@identity.GetType().FullName</dd>
+                        <dt>Authentication type</dt>
+                        <dd>@(identity.AuthenticationType ?? "none")</dd>
+                        <dt>Authenticated</dt>
+                        <dd>@(identity.IsAuthenticated ? "yes" : "no")</dd>
+                        <dt>Name</dt>
+                        <dd>@(identity.Name ?? "none")</dd>
+                    </dl>
+                    <details>
+                        <summary>@identity.Claims.Count() claims</summary>
+                        <ul>
+                            @foreach (var claim in identity.Claims)
+                            {
+                                <li>@claim.Type: @claim.Value</li>
+                            }
+                        </ul>
+                    </details>
+                </li>
+            }
+        </ol>
+    </section>
 </body>
 </html>

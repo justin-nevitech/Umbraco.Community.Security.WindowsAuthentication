@@ -317,6 +317,47 @@ public class FetchTests : ClientScriptBrowserTest
         }));
     }
 
+    [Test]
+    public async Task Warns_when_a_rewritten_request_comes_back_as_a_plain_401()
+    {
+        await OpenBackofficeAsync();
+
+        int[] result = await Page.EvaluateAsync<int[]>("""
+            async () => {
+                const response = await fetch('/umbraco/plain-unauthorized', { headers: { Authorization: 'Bearer abc' } });
+                return [response.status, window.__umbWindowsAuthentication.unauthorizedNotHidden];
+            }
+            """);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(new[] { 401, 1 }));
+            Assert.That(
+                ConsoleMessages.Where(m => m.Type == "warning").Select(m => m.Text),
+                Has.One.StartsWith("[WindowsAuthentication] /umbraco/plain-unauthorized returned 401."));
+        }
+    }
+
+    [TestCase("{ headers: { 'X-Test': '1' } }", TestName = "No Authorization header")]
+    [TestCase("{ headers: { Authorization: 'Basic abc' } }", TestName = "Other credentials")]
+    public async Task Does_not_warn_about_a_plain_401_to_a_request_that_was_not_rewritten(string init)
+    {
+        await OpenBackofficeAsync();
+
+        int[] result = await Page.EvaluateAsync<int[]>($$"""
+            async () => {
+                const response = await fetch('/umbraco/plain-unauthorized', {{init}});
+                return [response.status, window.__umbWindowsAuthentication.unauthorizedNotHidden];
+            }
+            """);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(new[] { 401, 0 }));
+            Assert.That(ConsoleMessages.Where(m => m.Type == "warning"), Is.Empty);
+        }
+    }
+
     [TestCase("'/umbraco/forbidden'", "{ headers: { Authorization: 'Bearer abc' } }", TestName = "A real 403 to a rewritten request")]
     [TestCase("'/umbraco/unauthorized'", "{ headers: { 'X-Test': '1' } }", TestName = "Status marker on a request without Authorization")]
     [TestCase("'/umbraco/unauthorized'", "{ headers: { Authorization: 'Basic abc' } }", TestName = "Status marker on a request with other credentials")]

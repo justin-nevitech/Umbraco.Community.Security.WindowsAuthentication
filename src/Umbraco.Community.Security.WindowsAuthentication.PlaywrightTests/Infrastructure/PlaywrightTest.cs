@@ -4,7 +4,7 @@ namespace Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests.Infra
 
 /// <summary>
 /// Base for tests that run against the test site under every hosting model: Kestrel without Windows authentication, and
-/// IIS Express with anonymous authentication disabled and Windows authentication enabled.
+/// IIS Express in-process and out-of-process with anonymous authentication disabled and Windows authentication enabled.
 /// </summary>
 [TestFixtureSource(typeof(PlaywrightTest), nameof(HostingModels))]
 [Category("Playwright")]
@@ -14,6 +14,7 @@ public abstract class PlaywrightTest(Hosting hosting)
     {
         yield return new TestFixtureData(Hosting.Kestrel).SetArgDisplayNames("Kestrel");
         yield return new TestFixtureData(Hosting.IisExpressWindowsAuth).SetArgDisplayNames("IIS Express, Windows auth");
+        yield return new TestFixtureData(Hosting.IisExpressWindowsAuthOutOfProcess).SetArgDisplayNames("IIS Express out-of-process, Windows auth");
     }
 
     protected Hosting Hosting { get; } = hosting;
@@ -23,7 +24,7 @@ public abstract class PlaywrightTest(Hosting hosting)
     [OneTimeSetUp]
     public async Task StartSite()
     {
-        if (Hosting == Hosting.IisExpressWindowsAuth && IisExpressTestSiteHost.IsAvailable is false)
+        if (TestSiteHost.IsIisExpress(Hosting) && IisExpressTestSiteHost.IsAvailable is false)
         {
             Assert.Ignore("IIS Express with the ASP.NET Core Module V2 is not installed.");
         }
@@ -37,8 +38,8 @@ public abstract class PlaywrightTest(Hosting hosting)
         Site = await PlaywrightTestRun.GetHostAsync(Hosting);
     }
 
-    protected Task<IBrowserContext> NewBrowserContextAsync()
-        => PlaywrightTestRun.Browser.NewContextAsync(new BrowserNewContextOptions
+    protected async Task<IBrowserContext> NewBrowserContextAsync()
+        => await (await PlaywrightTestRun.GetBrowserAsync(Hosting)).NewContextAsync(new BrowserNewContextOptions
         {
             BaseURL = Site.BaseUrl.ToString(),
             IgnoreHTTPSErrors = true,

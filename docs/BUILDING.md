@@ -121,8 +121,8 @@ except three, which is why the Umbraco 17 floor is `17.5.0`:
 | ------------------ | -------------------------- |
 | 17.0.0 – 17.3.5 | ✅ |
 | **17.4.0 – 17.4.2** | ❌ the router starts without waiting |
-| 17.5.0 – 17.6.2 | ✅ |
-| 18.0.0 – 18.1.1 | ✅ |
+| 17.5.0 – 17.8.2 | ✅ |
+| 18.0.0 – 18.3.2 | ✅ |
 
 On 17.4.0–17.4.2, the first authenticated requests can race the client script. Behind Windows
 Authentication a request that loses the race is refused by IIS, and the client script logs a
@@ -145,18 +145,28 @@ folders, not projects**; wrapper projects compile the same test files once per m
 
 Between them the suites cover both ends of each supported range: the unit test projects reference
 the package projects, so they compile and run against each major's floor (17.5.0 and 18.0.0), while
-the Playwright tests run the package inside the latest release of each major (17.6.2 and 18.1.1).
+the Playwright tests run the package inside the latest release of each major (17.8.2 and 18.3.2).
 
-**Unit tests** cover the server rules (including the `/umbraco` path scope and the failed sign-in rule), the middleware and composer, a real ASP.NET Core
-stack with other authentication schemes run with and without the middleware, and the built client script
-loaded into a real browser. The client script run fails if any block of the script never executed.
+**Unit tests** cover the server rules (including the `/umbraco` path scope, the failed sign-in rule and
+the identities each hosting model puts on the request), the middleware and its logging, the request
+descriptions it logs and what they leave out, hosting detection against the real Kestrel, HTTP.sys and
+IIS server types, the composer, a real ASP.NET Core stack with other authentication schemes run with
+and without the middleware, and the built client script loaded into a real browser. The client script
+run fails if any block of the script never executed.
 
-**Playwright tests** start the built test site themselves, on a fresh SQLite database, under two
-hosting models: Kestrel without Windows Authentication, and IIS Express with anonymous
-authentication **off** and Windows Authentication **on**. They sign in to the real backoffice and
+**Playwright tests** start the built test site themselves, on a fresh SQLite database, under three
+hosting models: Kestrel without Windows Authentication, and IIS Express in-process and out-of-process,
+each with anonymous authentication **off** and Windows Authentication **on**. They sign in to the real backoffice and
 check the transport, every parameterless Management API GET, create/publish/delete workflows, the
-UI, session loss, a failed sign-in, sign-out, a negative control with the client script blocked, and front-end,
-member and custom authentication.
+UI, session loss, a failed sign-in, sign-out, a negative control with the client script blocked, front-end,
+member and custom authentication, and the diagnostics: the startup log entry for each hosting model, the
+server and browser warnings when something between them removes `X-Umb-Authorization`, and that the
+package's log entries hold no tokens, cookie values, user names or addresses.
+
+The test sites seed their content when they start. Seeding skips anything that already exists and is
+retried if it fails, because Umbraco's relation tracking can lose a race with another SQLite write
+(`SQLITE_BUSY_SNAPSHOT`). The test sites also stop Umbraco retrying that error, which would otherwise hold
+up startup for about ten minutes.
 
 ```bash
 cd src
@@ -173,8 +183,9 @@ download is needed locally. Environment variables:
 
 | Variable | Effect |
 | -------- | ------ |
-| `PLAYWRIGHT_HOSTING=Kestrel` or `IisExpressWindowsAuth` | Run one hosting model only. Running one at a time also halves memory use. |
-| `IISEXPRESS_HTTPS_PORT` | Override the IIS Express port (44300–44399). Defaults: 44391 for v17, 44392 for v18. |
+| `PLAYWRIGHT_HOSTING=Kestrel`, `IisExpressWindowsAuth` or `IisExpressWindowsAuthOutOfProcess` | Run one hosting model only. Running one at a time also cuts memory use. |
+| `IISEXPRESS_HTTPS_PORT` | Override the in-process IIS Express port (44300–44399). Defaults: 44391 for v17, 44392 for v18. |
+| `IISEXPRESS_OUTOFPROCESS_HTTPS_PORT` | Override the out-of-process IIS Express port (44300–44399). Defaults: 44393 for v17, 44394 for v18. |
 | `BROWSER_CHANNEL` | Browser channel, default `msedge`. CI uses `chromium`. |
 | `HEADED=1` | Show the browser (Playwright tests). |
 
@@ -187,8 +198,8 @@ Both test sites are in the solution and can run at the same time:
 
 | Site | Umbraco | IIS Express (Windows Auth) | Kestrel (no Windows Auth) | References |
 | ---- | ------- | -------------------------- | ------------------------- | ---------- |
-| `TestSite.v17` | 17.6.2 | `https://localhost:44317` | `https://localhost:44417` | `Umbraco.Community.Security.WindowsAuthentication.v17` |
-| `TestSite.v18` | 18.1.1 | `https://localhost:44318` | `https://localhost:44418` | `Umbraco.Community.Security.WindowsAuthentication.v18` |
+| `TestSite.v17` | 17.8.2 | `https://localhost:44317` | `https://localhost:44417` | `Umbraco.Community.Security.WindowsAuthentication.v17` |
+| `TestSite.v18` | 18.3.2 | `https://localhost:44318` | `https://localhost:44418` | `Umbraco.Community.Security.WindowsAuthentication.v18` |
 
 In Visual Studio, pick the `IIS Express (Windows Auth)` or `Kestrel (no Windows Auth)` profile.
 Without Visual Studio:

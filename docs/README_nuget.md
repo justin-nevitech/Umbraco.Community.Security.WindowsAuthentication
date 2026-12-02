@@ -18,7 +18,7 @@ Packaging is **version-aligned**: the package major matches your Umbraco major.
 | 18.x    | `18.x`          | ✅ Supported |
 | 19.x    | not needed      | Umbraco 19 relies on cookies only, so the problem goes away |
 
-Umbraco 17.4.0 to 17.4.2 start the backoffice router without waiting for app entry points, so the package's client script could lose a race with the first backoffice requests. The package therefore requires Umbraco 17.5.0 or later on the 17.x line. Each major is compiled against its lowest supported Umbraco release (17.5.0 and 18.0.0) and tested end to end on the latest one (17.6.2 and 18.1.1).
+Umbraco 17.4.0 to 17.4.2 start the backoffice router without waiting for app entry points, so the package's client script could lose a race with the first backoffice requests. The package therefore requires Umbraco 17.5.0 or later on the 17.x line. Each major is compiled against its lowest supported Umbraco release (17.5.0 and 18.0.0) and tested end to end on the latest one (17.8.2 and 18.3.2).
 
 > **Pin the major when installing.** Both majors publish under the same package ID, and NuGet resolves the *latest* version rather than the one matching your Umbraco major, so a bare `dotnet add package` on an Umbraco 17 site will pull the `18.x` package and fail with a `NU1107` version conflict.
 
@@ -44,7 +44,7 @@ Then, in IIS, disable anonymous authentication and enable Windows Authentication
 - A failed backoffice sign-in shows Umbraco's "couldn't log you in" message, instead of a Windows credentials prompt
 - Only requests to Umbraco's own paths under `/umbraco` are affected: front-end, member, Delivery API and custom authentication are untouched
 - Harmless on a site without Windows Authentication
-- Tested end to end on Umbraco 17 and 18, under IIS Express with Windows Authentication and under Kestrel
+- Tested end to end on Umbraco 17 and 18, under IIS Express with Windows Authentication (in-process and out-of-process) and under Kestrel
 
 ## Configuration
 
@@ -60,7 +60,11 @@ Browsers must trust the site for Windows sign-in, or they prompt for credentials
 - **Edge and Chrome:** the Local Intranet zone or the `AuthServerAllowlist` policy.
 - **Firefox:** the `Authentication` enterprise policy (`SPNEGO` and `NTLM` lists), or the `network.negotiate-auth.trusted-uris` and `network.automatic-ntlm-auth.trusted-uris` preferences. Without it, Firefox keeps prompting, because Windows sign-in happens per connection.
 
-Any reverse proxy must forward the `X-Umb-Authorization` request header and `X-Umb-Authorization-Status` response header. Set the `Umbraco.Community.Security.WindowsAuthentication` log level to `Debug` to log each decision.
+Out-of-process hosting works as long as `forwardWindowsAuthToken` and `IISOptions.AutomaticAuthentication` are left on, which they are by default.
+
+Any reverse proxy must forward the `X-Umb-Authorization` request header and `X-Umb-Authorization-Status` response header.
+
+The package logs the hosting model it detected when the site starts, and a warning for each backoffice request it couldn't relay, with the reason. Set the `Umbraco.Community.Security.WindowsAuthentication` log level to `Debug` to log every decision. Tokens, cookie values, user names and IP addresses are never logged.
 
 ## What changes on the wire
 

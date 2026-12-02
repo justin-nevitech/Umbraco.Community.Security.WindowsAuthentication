@@ -1,4 +1,6 @@
+using System.Runtime.Versioning;
 using System.Security.Claims;
+using System.Security.Principal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Primitives;
@@ -243,6 +245,51 @@ public class WindowsAuthenticationHeadersTests
     }
 
     [Test]
+    [Platform("Win")]
+    [SupportedOSPlatform("windows")]
+    public void Replaces_a_windows_authorization_header_when_iis_out_of_process_forwards_the_windows_identity()
+    {
+        // IIS out-of-process has no AUTH_TYPE, and IIS integration names the identity after its scheme, "Windows".
+        HttpContext context = CreateContext((BackOfficeHeader, "Bearer abc"), ("Authorization", "Negotiate abc"));
+        using WindowsIdentity identity = OutOfProcessWindowsIdentity();
+        context.User = new WindowsPrincipal(identity);
+
+        WindowsAuthenticationHeadersResult result = WindowsAuthenticationHeaders.Apply(context);
+
+        AssertRestored(context, result);
+    }
+
+    [Test]
+    [Platform("Win")]
+    [SupportedOSPlatform("windows")]
+    public void Keeps_a_basic_authorization_header_behind_iis_basic_authentication()
+    {
+        // IIS Basic authentication also produces a Windows identity and AUTH_TYPE, but the browser sends its Basic credentials on every
+        // request, and an application handler may read them, so the bearer value is not restored.
+        HttpContext context = CreateContext((BackOfficeHeader, "Bearer abc"), ("Authorization", "Basic dXNlcjpwYXNz"));
+        using WindowsIdentity identity = OutOfProcessWindowsIdentity();
+        context.User = new WindowsPrincipal(identity);
+        SetServerVariable(context, "AUTH_TYPE", "Basic");
+        List<string> before = Snapshot(context);
+
+        WindowsAuthenticationHeadersResult result = WindowsAuthenticationHeaders.Apply(context);
+
+        AssertUntouched(context, before, result, WindowsAuthenticationHeadersResult.AuthorizationHeaderInUse);
+    }
+
+    [Test]
+    public void Identity_named_windows_that_is_not_a_windows_identity_does_not_count_as_host_authentication()
+    {
+        HttpContext context = CreateContext((BackOfficeHeader, "Bearer abc"), ("Authorization", "Negotiate abc"));
+        context.User = WindowsUser("Windows");
+        List<string> before = Snapshot(context);
+
+        WindowsAuthenticationHeadersResult result = WindowsAuthenticationHeaders.Apply(context);
+
+        AssertUntouched(context, before, result, WindowsAuthenticationHeadersResult.AuthorizationHeaderInUse);
+    }
+
+    [Test]
     public void Unauthenticated_windows_identity_does_not_count_as_host_authentication()
     {
         HttpContext context = CreateContext((BackOfficeHeader, "Bearer abc"), ("Authorization", "NTLM abc"));
@@ -347,6 +394,14 @@ public class WindowsAuthenticationHeadersTests
 
     private static ClaimsPrincipal WindowsUser(string authenticationType)
         => new(new ClaimsIdentity([new Claim(ClaimTypes.Name, @"DOMAIN\user")], authenticationType));
+
+    // What IIS integration creates out-of-process from the token IIS forwards: new WindowsIdentity(token, IISDefaults.AuthenticationScheme).
+    [SupportedOSPlatform("windows")]
+    internal static WindowsIdentity OutOfProcessWindowsIdentity()
+    {
+        using WindowsIdentity current = WindowsIdentity.GetCurrent();
+        return new WindowsIdentity(current.Token, "Windows");
+    }
 
     private static void SetServerVariable(HttpContext context, string name, string value)
         => context.Features.Set<IServerVariablesFeature>(new ServerVariablesFeature { [name] = value });
