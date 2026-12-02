@@ -208,6 +208,52 @@ public class XhrTests : ClientScriptBrowserTest
     }
 
     [Test]
+    public async Task Warns_when_a_rewritten_request_comes_back_as_a_plain_401()
+    {
+        await OpenBackofficeAsync();
+
+        int[] result = await Page.EvaluateAsync<int[]>("""
+            () => new Promise(resolve => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', '/umbraco/plain-unauthorized');
+                xhr.setRequestHeader('Authorization', 'Bearer abc');
+                xhr.onloadend = () => resolve([xhr.status, window.__umbWindowsAuthentication.unauthorizedNotHidden]);
+                xhr.send();
+            })
+            """);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(new[] { 401, 1 }));
+            Assert.That(
+                ConsoleMessages.Where(m => m.Type == "warning").Select(m => m.Text),
+                Has.One.StartsWith("[WindowsAuthentication] /umbraco/plain-unauthorized returned 401."));
+        }
+    }
+
+    [Test]
+    public async Task Reused_request_only_warns_while_it_is_a_rewritten_one()
+    {
+        await OpenBackofficeAsync();
+
+        // The same object sends a rewritten request, then one that is not rewritten; both get a plain 401.
+        int count = await Page.EvaluateAsync<int>("""
+            () => new Promise(resolve => {
+                const xhr = new XMLHttpRequest();
+                const send = (authorization, next) => {
+                    xhr.open('GET', '/umbraco/plain-unauthorized');
+                    xhr.setRequestHeader('Authorization', authorization);
+                    xhr.onloadend = next;
+                    xhr.send();
+                };
+                send('Bearer abc', () => send('Bearer abc', () => send('Basic abc', () => resolve(window.__umbWindowsAuthentication.unauthorizedNotHidden))));
+            })
+            """);
+
+        Assert.That(count, Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task Reopening_a_request_forgets_that_it_was_rewritten()
     {
         await OpenBackofficeAsync();

@@ -160,6 +160,18 @@ public abstract class ClientScriptBrowserTest
             return;
         }
 
+        if (url.AbsolutePath == "/umbraco/plain-unauthorized")
+        {
+            // What the browser gets when the server did not restore the bearer token: a 401 IIS adds its challenge to.
+            await route.FulfillAsync(new RouteFulfillOptions
+            {
+                Status = 401,
+                Headers = new Dictionary<string, string>(CorsHeaders) { ["Content-Type"] = "text/plain" },
+                Body = "unauthorized",
+            });
+            return;
+        }
+
         if (url.AbsolutePath == "/umbraco/forbidden")
         {
             await route.FulfillAsync(new RouteFulfillOptions

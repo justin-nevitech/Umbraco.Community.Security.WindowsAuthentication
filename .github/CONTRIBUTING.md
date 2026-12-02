@@ -54,7 +54,7 @@ dotnet test Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests.v18
 
 The test sources live once in `src/Umbraco.Community.Security.WindowsAuthentication.Tests` and `src/Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests` (shared folders, not projects) and are compiled by the wrapper test projects, so every test runs against both Umbraco majors. Add new tests there and both pick them up.
 
-The Playwright tests start each test site under Kestrel and under IIS Express with Windows Authentication. Set `PLAYWRIGHT_HOSTING=Kestrel` or `PLAYWRIGHT_HOSTING=IisExpressWindowsAuth` to run one hosting model at a time.
+The Playwright tests start each test site under Kestrel and under IIS Express with Windows Authentication, in-process and out-of-process. Set `PLAYWRIGHT_HOSTING` to `Kestrel`, `IisExpressWindowsAuth` or `IisExpressWindowsAuthOutOfProcess` to run one hosting model at a time.
 
 ## Project Structure
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 
 namespace Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests.Infrastructure;
 
@@ -11,6 +12,12 @@ public enum Hosting
 
     /// <summary>IIS Express, in-process, anonymous authentication off and Windows authentication on.</summary>
     IisExpressWindowsAuth,
+
+    /// <summary>
+    /// IIS Express, out-of-process (IIS forwards to the site's own Kestrel), anonymous authentication off and Windows authentication on.
+    /// The application sees the Windows identity only through IIS integration, with no AUTH_TYPE server variable.
+    /// </summary>
+    IisExpressWindowsAuthOutOfProcess,
 }
 
 /// <summary>
@@ -21,6 +28,9 @@ public abstract class TestSiteHost : IAsyncDisposable
 {
     public const string AdminEmail = "admin@example.com";
     public const string AdminPassword = "WindowsAuth-Test-1234";
+
+    /// <summary>The published home page the test site's seeder creates.</summary>
+    public const string SeededHomeKey = "7d2b2a4c-9f0e-4a4b-8b35-5c8c0f6b3a02";
 
     private Process? _process;
 
@@ -36,12 +46,14 @@ public abstract class TestSiteHost : IAsyncDisposable
 
     public string RunDirectory { get; }
 
-    public bool UsesWindowsAuthentication => Hosting == Hosting.IisExpressWindowsAuth;
+    public bool UsesWindowsAuthentication => IsIisExpress(Hosting);
+
+    public static bool IsIisExpress(Hosting hosting) => hosting is Hosting.IisExpressWindowsAuth or Hosting.IisExpressWindowsAuthOutOfProcess;
 
     public static TestSiteHost Create(Hosting hosting) => hosting switch
     {
         Hosting.Kestrel => new KestrelTestSiteHost(),
-        Hosting.IisExpressWindowsAuth => new IisExpressTestSiteHost(),
+        Hosting.IisExpressWindowsAuth or Hosting.IisExpressWindowsAuthOutOfProcess => new IisExpressTestSiteHost(hosting),
         _ => throw new ArgumentOutOfRangeException(nameof(hosting)),
     };
 
@@ -58,7 +70,16 @@ public abstract class TestSiteHost : IAsyncDisposable
         _process.BeginOutputReadLine();
         _process.BeginErrorReadLine();
 
-        await WaitUntilRunningAsync(TimeSpan.FromMinutes(5));
+        try
+        {
+            await WaitUntilRunningAsync(TimeSpan.FromMinutes(5));
+        }
+        catch
+        {
+            // The run only disposes hosts that started, so stop this one here rather than leave it running after the tests.
+            await DisposeAsync();
+            throw;
+        }
     }
 
     public HttpClient CreateHttpClient(bool allowRedirects = false)
@@ -96,6 +117,9 @@ public abstract class TestSiteHost : IAsyncDisposable
         // The default factory keeps Examine indexes under the site folder, which every host shares; hosts run side by side,
         // so they would corrupt each other's Lucene files. This one follows LocalTempStorageLocation into the run directory.
         ["Umbraco__CMS__Examine__LuceneDirectoryFactory"] = "TempFileSystemDirectoryFactory",
+        // InMemoryAuto writes its models under the site folder (umbraco/Data/TEMP/InMemoryAuto), not LocalTempStorageLocation, so hosts
+        // running side by side would keep regenerating each other's models and stall page rendering. The test views use no models.
+        ["Umbraco__CMS__ModelsBuilder__ModelsMode"] = "Nothing",
         ["Umbraco__CMS__Logging__Directory"] = Path.Combine(RunDirectory, "logs"),
         ["Umbraco__CMS__Global__UmbracoMediaPhysicalRootPath"] = Directory.CreateDirectory(Path.Combine(RunDirectory, "media")).FullName,
         ["TMP"] = Directory.CreateDirectory(Path.Combine(RunDirectory, "temp")).FullName,
@@ -137,14 +161,33 @@ public abstract class TestSiteHost : IAsyncDisposable
                 string status = await client.GetStringAsync("umbraco/management/api/v1/server/status");
                 if (status.Contains("\"Run\"", StringComparison.Ordinal))
                 {
-                    // The seeder runs on UmbracoApplicationStartedNotification; wait for its content to be routable.
+                    // The seeder runs on UmbracoApplicationStartedNotification. Requesting content while it writes can leave it waiting on
+                    // a locked SQLite database for minutes, so wait for it to log that it has finished first.
+                    string seeding = ReadSeedingOutcome();
+                    if (seeding == SeedingFailed)
+                    {
+                        throw new InvalidOperationException($"The test site failed to seed its test data. See {RunDirectory}.");
+                    }
+
+                    if (seeding != Seeded)
+                    {
+                        lastError = "test data not seeded yet";
+                        await Task.Delay(TimeSpan.FromSeconds(1));
+                        continue;
+                    }
+
+                    // Then wait until the home page renders and the Delivery API index, which fills in the background, has it too.
                     using HttpResponseMessage home = await client.GetAsync("/");
-                    if (home.IsSuccessStatusCode)
+                    string homeBody = home.IsSuccessStatusCode ? await home.Content.ReadAsStringAsync() : string.Empty;
+                    using HttpResponseMessage deliveryHome = await client.GetAsync($"umbraco/delivery/api/v2/content/item/{SeededHomeKey}");
+
+                    if (homeBody.Contains("id=\"page-name\"", StringComparison.Ordinal) && deliveryHome.IsSuccessStatusCode)
                     {
                         return;
                     }
 
-                    lastError = $"home page returned {(int)home.StatusCode}";
+                    lastError = $"home page returned {(int)home.StatusCode}{(home.IsSuccessStatusCode ? " without the seeded page" : string.Empty)}, "
+                                + $"Delivery API home item returned {(int)deliveryHome.StatusCode}";
                 }
                 else
                 {
@@ -160,6 +203,76 @@ public abstract class TestSiteHost : IAsyncDisposable
         }
 
         throw new TimeoutException($"The test site did not start within {timeout} ({lastError}). See {RunDirectory}.");
+    }
+
+    private const string Seeded = "seeded";
+    private const string SeedingFailed = "failed";
+
+    /// <summary>
+    /// The package's own entries in the site's JSON trace log so far, one compact log event each: <c>@t</c>, <c>@mt</c>, <c>@l</c>
+    /// (absent for Information) and the message's properties.
+    /// </summary>
+    public IReadOnlyList<JsonElement> ReadPackageLogEntries()
+    {
+        var entries = new List<JsonElement>();
+        foreach (string log in ReadLogFiles())
+        {
+            foreach (string line in log.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                try
+                {
+                    using var document = JsonDocument.Parse(line);
+                    if (document.RootElement.TryGetProperty("SourceContext", out JsonElement source)
+                        && source.GetString()?.StartsWith(PackageNamespace, StringComparison.Ordinal) is true)
+                    {
+                        entries.Add(document.RootElement.Clone());
+                    }
+                }
+                catch (JsonException)
+                {
+                    // The line Serilog is still writing.
+                }
+            }
+        }
+
+        return entries;
+    }
+
+    private const string PackageNamespace = "Umbraco.Community.Security.WindowsAuthentication";
+
+    private IEnumerable<string> ReadLogFiles()
+    {
+        string logs = Path.Combine(RunDirectory, "logs");
+        if (Directory.Exists(logs) is false)
+        {
+            yield break;
+        }
+
+        foreach (string file in Directory.EnumerateFiles(logs, "UmbracoTraceLog.*.json"))
+        {
+            // Serilog keeps the file open for writing.
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            yield return reader.ReadToEnd();
+        }
+    }
+
+    private string ReadSeedingOutcome()
+    {
+        foreach (string log in ReadLogFiles())
+        {
+            if (log.Contains("Seeded Playwright test data", StringComparison.Ordinal))
+            {
+                return Seeded;
+            }
+
+            if (log.Contains("An error occurred starting the application", StringComparison.Ordinal))
+            {
+                return SeedingFailed;
+            }
+        }
+
+        return string.Empty;
     }
 }
 
@@ -188,13 +301,17 @@ public sealed class KestrelTestSiteHost() : TestSiteHost(Hosting.Kestrel)
 }
 
 /// <summary>
-/// IIS Express with the ASP.NET Core Module V2, in-process hosting from the project folder (as Visual Studio runs it),
-/// anonymous authentication disabled and Windows authentication enabled.
+/// IIS Express with the ASP.NET Core Module V2, in-process (as Visual Studio runs it) or out-of-process hosting from the project
+/// folder, anonymous authentication disabled and Windows authentication enabled.
 /// </summary>
-public sealed class IisExpressTestSiteHost() : TestSiteHost(Hosting.IisExpressWindowsAuth)
+public sealed class IisExpressTestSiteHost(Hosting hosting) : TestSiteHost(hosting)
 {
+    private bool IsOutOfProcess => Hosting == Hosting.IisExpressWindowsAuthOutOfProcess;
+
     /// <summary>The IIS Express development certificate is only bound to ports 44300-44399.</summary>
-    private static int HttpsPort => int.TryParse(Environment.GetEnvironmentVariable("IISEXPRESS_HTTPS_PORT"), out int port) ? port : TestSitePaths.IisExpressHttpsPort;
+    private int HttpsPort => IsOutOfProcess
+        ? int.TryParse(Environment.GetEnvironmentVariable("IISEXPRESS_OUTOFPROCESS_HTTPS_PORT"), out int outOfProcessPort) ? outOfProcessPort : TestSitePaths.IisExpressOutOfProcessHttpsPort
+        : int.TryParse(Environment.GetEnvironmentVariable("IISEXPRESS_HTTPS_PORT"), out int port) ? port : TestSitePaths.IisExpressHttpsPort;
 
     public static bool IsAvailable => OperatingSystem.IsWindows()
         && File.Exists(Path.Combine(TestSitePaths.IisExpressDirectory, "iisexpress.exe"))
@@ -248,7 +365,7 @@ public sealed class IisExpressTestSiteHost() : TestSiteHost(Hosting.IisExpressWi
                         <handlers>
                             <add name="aspNetCore" path="*" verb="*" modules="AspNetCoreModuleV2" resourceType="Unspecified" />
                         </handlers>
-                        <aspNetCore processPath="{SecurityElementEscape(TestSitePaths.SiteExecutable)}" arguments="" hostingModel="InProcess" startupTimeLimit="300">
+                        <aspNetCore processPath="{SecurityElementEscape(TestSitePaths.SiteExecutable)}" arguments="" hostingModel="{(IsOutOfProcess ? "OutOfProcess" : "InProcess")}" startupTimeLimit="300">
                             <environmentVariables>
             {environment}
                             </environmentVariables>

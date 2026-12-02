@@ -34,7 +34,7 @@ public class ClientScriptInstallationTests : ClientScriptBrowserTest
     {
         await OpenBackofficeAsync();
 
-        Assert.That(ConsoleMessages.Where(m => m.Type == "debug").Select(m => m.Text), Has.One.StartsWith("[WindowsAuthentication] installed after"));
+        Assert.That(ConsoleMessages.Where(m => m.Type == "info").Select(m => m.Text), Has.One.StartsWith("[WindowsAuthentication] installed after"));
     }
 
     [Test]

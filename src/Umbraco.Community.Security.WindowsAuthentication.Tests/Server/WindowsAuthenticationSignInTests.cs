@@ -1,4 +1,6 @@
+using System.Runtime.Versioning;
 using System.Security.Claims;
+using System.Security.Principal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Primitives;
@@ -51,6 +53,45 @@ public class WindowsAuthenticationSignInTests
         // IIS in-process with AutomaticAuthentication on puts the Windows identity on HttpContext.User.
         HttpContext context = SignInContext("POST", LoginPath);
         context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, @"DOMAIN\user")], authenticationType));
+
+        bool hidden = WindowsAuthenticationHeaders.HideFailedSignInFromHost(context);
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        await ResponseFeature(context).StartAsync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(hidden, Is.True);
+            Assert.That(context.Response.StatusCode, Is.EqualTo(400));
+        }
+    }
+
+    [Test]
+    [Platform("Win")]
+    [SupportedOSPlatform("windows")]
+    public async Task Sign_in_authenticated_by_iis_out_of_process_is_hidden_too()
+    {
+        // IIS out-of-process forwards the Windows token and IIS integration names the identity after its scheme, "Windows".
+        HttpContext context = SignInContext("POST", LoginPath);
+        using WindowsIdentity identity = WindowsAuthenticationHeadersTests.OutOfProcessWindowsIdentity();
+        context.User = new WindowsPrincipal(identity);
+
+        bool hidden = WindowsAuthenticationHeaders.HideFailedSignInFromHost(context);
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        await ResponseFeature(context).StartAsync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(hidden, Is.True);
+            Assert.That(context.Response.StatusCode, Is.EqualTo(400));
+        }
+    }
+
+    [Test]
+    public async Task Sign_in_behind_iis_basic_authentication_is_hidden_too()
+    {
+        // IIS adds its Basic challenge to a 401 just as it does a Windows one, and the browser would prompt for credentials.
+        HttpContext context = SignInContext("POST", LoginPath);
+        SetAuthType(context, "Basic");
 
         bool hidden = WindowsAuthenticationHeaders.HideFailedSignInFromHost(context);
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;

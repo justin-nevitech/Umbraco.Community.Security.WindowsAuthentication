@@ -1,17 +1,37 @@
 using Microsoft.Playwright;
 using Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests.Infrastructure;
 
-// Every fixture shares one browser and one site per hosting model; hosts are started on first use.
+// Every fixture shares one site and one browser per hosting model; both are started on first use. A browser per hosting model keeps
+// one host's tests (unanswered Windows challenges, open SignalR connections) from affecting another host's in the same run.
 namespace Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests;
 
 [SetUpFixture]
 public class PlaywrightTestRun
 {
     private static readonly Dictionary<Hosting, Lazy<Task<TestSiteHost>>> Hosts = new();
+    private static readonly Dictionary<Hosting, Lazy<Task<IBrowser>>> Browsers = new();
     private static readonly Lock Gate = new();
     private static IPlaywright? _playwright;
 
-    public static IBrowser Browser { get; private set; } = null!;
+    public static Task<IBrowser> GetBrowserAsync(Hosting hosting)
+    {
+        lock (Gate)
+        {
+            if (Browsers.TryGetValue(hosting, out Lazy<Task<IBrowser>>? browser) is false)
+            {
+                browser = new Lazy<Task<IBrowser>>(() => _playwright!.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
+                {
+                    Channel = Environment.GetEnvironmentVariable("BROWSER_CHANNEL") ?? "msedge",
+                    Headless = Environment.GetEnvironmentVariable("HEADED") is null,
+                    // A headless browser can't show a credentials prompt, so allow integrated Windows authentication for localhost.
+                    Args = ["--auth-server-allowlist=localhost"],
+                }));
+                Browsers[hosting] = browser;
+            }
+
+            return browser.Value;
+        }
+    }
 
     public static Task<TestSiteHost> GetHostAsync(Hosting hosting)
     {
@@ -35,17 +55,7 @@ public class PlaywrightTestRun
     }
 
     [OneTimeSetUp]
-    public async Task LaunchBrowser()
-    {
-        _playwright = await Playwright.CreateAsync();
-        Browser = await _playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
-        {
-            Channel = Environment.GetEnvironmentVariable("BROWSER_CHANNEL") ?? "msedge",
-            Headless = Environment.GetEnvironmentVariable("HEADED") is null,
-            // A headless browser can't show a credentials prompt, so allow integrated Windows authentication for localhost.
-            Args = ["--auth-server-allowlist=localhost"],
-        });
-    }
+    public async Task StartPlaywright() => _playwright = await Playwright.CreateAsync();
 
     [OneTimeTearDown]
     public async Task StopEverything()
@@ -58,9 +68,12 @@ public class PlaywrightTestRun
             }
         }
 
-        if (Browser is not null)
+        foreach (Lazy<Task<IBrowser>> browser in Browsers.Values.Where(b => b.IsValueCreated))
         {
-            await Browser.CloseAsync();
+            if (browser.Value.IsCompletedSuccessfully)
+            {
+                await browser.Value.Result.CloseAsync();
+            }
         }
 
         _playwright?.Dispose();

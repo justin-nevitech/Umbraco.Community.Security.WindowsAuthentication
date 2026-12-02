@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Primitives;
@@ -151,9 +152,13 @@ public static class WindowsAuthenticationHeaders
     }
 
     // IIS in-process puts the Windows identity on HttpContext.User (unless AutomaticAuthentication is off) and always reports AUTH_TYPE.
+    // IIS out-of-process has no AUTH_TYPE; IIS integration puts a WindowsIdentity whose AuthenticationType is its scheme name, "Windows",
+    // on HttpContext.User (when forwardWindowsAuthToken and AutomaticAuthentication are on). This runs before UseAuthentication, so only
+    // the host can have put a WindowsIdentity there.
     private static bool IsAuthenticatedByHost(HttpContext context)
         => context.User.Identities.Any(identity =>
-               identity.IsAuthenticated && WindowsAuthenticationTypes.Contains(identity.AuthenticationType, StringComparer.OrdinalIgnoreCase))
+               identity.IsAuthenticated
+               && (identity is WindowsIdentity || WindowsAuthenticationTypes.Contains(identity.AuthenticationType, StringComparer.OrdinalIgnoreCase)))
            || string.IsNullOrEmpty(context.Features.Get<IServerVariablesFeature>()?["AUTH_TYPE"]) is false;
 
     private static bool IsBearer(string? value)

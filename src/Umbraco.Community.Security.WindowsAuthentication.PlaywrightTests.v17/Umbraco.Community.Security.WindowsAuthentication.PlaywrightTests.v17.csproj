@@ -12,6 +12,7 @@
     <RootNamespace>Umbraco.Community.Security.WindowsAuthentication.PlaywrightTests</RootNamespace>
     <TestSiteName>Umbraco.Community.Security.WindowsAuthentication.TestSite.v17</TestSiteName>
     <IisExpressHttpsPort>44391</IisExpressHttpsPort>
+    <IisExpressOutOfProcessHttpsPort>44393</IisExpressOutOfProcessHttpsPort>
   </PropertyGroup>
 
 </Project>
